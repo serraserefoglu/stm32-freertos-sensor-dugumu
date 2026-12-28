@@ -48,7 +48,7 @@ typedef struct {
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-#define UYGULAMA_SURUM 5
+#define UYGULAMA_SURUM 7
 #define MPU_ADRES      (0x68 << 1)
 #define MPU_WHO_AM_I   0x75
 #define MPU_PWR_MGMT_1 0x6B
@@ -69,6 +69,9 @@ typedef struct {
 /* Private variables ---------------------------------------------------------*/
 
 I2C_HandleTypeDef hi2c1;
+DMA_HandleTypeDef hdma_i2c1_rx;
+
+TIM_HandleTypeDef htim2;
 
 UART_HandleTypeDef huart3;
 
@@ -128,9 +131,11 @@ volatile uint8_t guncelleIstegi = 0;
 void SystemClock_Config(void);
 static void MPU_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_USART3_UART_Init(void);
 static void MX_USB_OTG_FS_PCD_Init(void);
 static void MX_I2C1_Init(void);
+static void MX_TIM2_Init(void);
 void LedGorevi(void *argument);
 void UartGorevi(void *argument);
 void OrnekGorevi(void *argument);
@@ -206,6 +211,16 @@ static void mqttBaglan(void)
     mqtt_client_connect(mqttIstemci, &brokerIp, 1883, mqttBaglantiSonucu, NULL, &bilgi);
 }
 
+void configureTimerForRunTimeStats(void)
+{
+    HAL_TIM_Base_Start(&htim2);
+}
+
+unsigned long getRunTimeCounterValue(void)
+{
+    return TIM2->CNT;
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -240,9 +255,11 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_USART3_UART_Init();
   MX_USB_OTG_FS_PCD_Init();
   MX_I2C1_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
   char yuva = ((uint32_t)&uygulama_bilgi >= 0x08080000) ? 'B' : 'A';
   printf("Uygulama v%lu basladi, yuva %c\r\n", uygulama_bilgi.surum, yuva);
@@ -429,6 +446,51 @@ static void MX_I2C1_Init(void)
 }
 
 /**
+  * @brief TIM2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM2_Init(void)
+{
+
+  /* USER CODE BEGIN TIM2_Init 0 */
+
+  /* USER CODE END TIM2_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM2_Init 1 */
+
+  /* USER CODE END TIM2_Init 1 */
+  htim2.Instance = TIM2;
+  htim2.Init.Prescaler = 959;
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 4294967295;
+  htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim2, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM2_Init 2 */
+
+  /* USER CODE END TIM2_Init 2 */
+
+}
+
+/**
   * @brief USART3 Initialization Function
   * @param None
   * @retval None
@@ -495,6 +557,22 @@ static void MX_USB_OTG_FS_PCD_Init(void)
   /* USER CODE BEGIN USB_OTG_FS_Init 2 */
 
   /* USER CODE END USB_OTG_FS_Init 2 */
+
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Stream0_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Stream0_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Stream0_IRQn);
 
 }
 
@@ -567,6 +645,21 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c)
+{
+    if (hi2c->Instance == I2C1)
+    {
+        BaseType_t uyandir = pdFALSE;
+        vTaskNotifyGiveFromISR((TaskHandle_t)ornekGoreviHandle, &uyandir);
+        portYIELD_FROM_ISR(uyandir);   // uyanan görev daha öncelikliyse hemen ona geç
+    }
+}
+
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
+{
+    HAL_I2C_MemRxCpltCallback(hi2c);   // hata olsa da görevi uyandır, ErrorCode'a bakacak
+}
+
 void DenetleyiciGorevi(void *argument)
 {
     for(;;)
@@ -624,12 +717,23 @@ void UartGorevi(void *argument)
   /* USER CODE BEGIN UartGorevi */
   /* Infinite loop */
 	uint32_t sayac = 0;
+	static char tablo[512];
 
   for(;;)
   {
 	  printf("t=%lu s | roll: %.1f pitch: %.1f | kacan: %lu | mqtt: %d\r\n",
 	           sayac, roll, pitch, kacanOrnek, (mqttIstemci != NULL) && mqtt_client_is_connected(mqttIstemci));
 	  osEventFlagsSet(hayatBayraklari, BIT_UART);
+
+	  if (sayac % 10 == 0)
+	  {
+	      vTaskList(tablo);
+	      printf("Gorev\t\tDurum\tOnc\tStack\tNo\r\n%s", tablo);
+	      vTaskGetRunTimeStats(tablo);
+	      printf("Gorev\t\tSure\t\tYuzde\r\n%s", tablo);
+	      printf("Heap bos: %u, en az: %u\r\n", xPortGetFreeHeapSize(), xPortGetMinimumEverFreeHeapSize());
+	  }
+
 	  sayac++;
 	  osDelay(1000);
   }
@@ -648,7 +752,7 @@ void OrnekGorevi(void *argument)
   /* USER CODE BEGIN OrnekGorevi */
   /* Infinite loop */
 	uint8_t veri = 0;
-	uint8_t ham[14];
+	static uint8_t ham[14];
 
 	HAL_I2C_Mem_Read(&hi2c1, MPU_ADRES, MPU_WHO_AM_I, I2C_MEMADD_SIZE_8BIT, &veri, 1, 100);
 	printf("MPU6050 WHO_AM_I: 0x%02X\r\n", veri);
@@ -662,7 +766,9 @@ void OrnekGorevi(void *argument)
 	vTaskDelayUntil(&sonUyanma, pdMS_TO_TICKS(1));
 	HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_SET);
 
-	if (HAL_I2C_Mem_Read(&hi2c1, MPU_ADRES, MPU_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, ham, 14, 2) == HAL_OK)
+	if (HAL_I2C_Mem_Read_DMA(&hi2c1, MPU_ADRES, MPU_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, ham, 14) == HAL_OK
+	    && ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2)) == 1
+	    && hi2c1.ErrorCode == HAL_I2C_ERROR_NONE)
 	{
 	    osEventFlagsSet(hayatBayraklari, BIT_ORNEK);
 	}
