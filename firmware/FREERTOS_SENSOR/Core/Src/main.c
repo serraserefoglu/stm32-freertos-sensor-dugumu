@@ -29,6 +29,8 @@
 #include "task.h"
 #include <math.h>
 #include "lwip/netif.h"
+#include <string.h>
+#include "lwip/apps/mqtt.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -109,6 +111,8 @@ volatile uint32_t kacanOrnek = 0;
 volatile float roll = 0, pitch = 0;
 extern struct netif gnetif;
 volatile uint8_t lwipHazir = 0;
+mqtt_client_t *mqttIstemci;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -134,6 +138,22 @@ int __io_putchar(int ch){
     HAL_UART_Transmit(&huart3, (uint8_t*) &ch, 1, 100);
     return ch;
 }
+
+static void mqttBaglantiSonucu(mqtt_client_t *client, void *arg, mqtt_connection_status_t durum)
+{
+    printf("MQTT baglanti durumu: %d\r\n", durum);   // 0 = kabul edildi
+}
+
+static void mqttBaglan(void)
+{
+    ip_addr_t brokerIp;
+    IP4_ADDR(&brokerIp, 192, 168, 2, 1);
+    struct mqtt_connect_client_info_t bilgi = {0};
+    bilgi.client_id = "stm32-sensor";
+    bilgi.keep_alive = 60;
+    mqtt_client_connect(mqttIstemci, &brokerIp, 1883, mqttBaglantiSonucu, NULL, &bilgi);
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -621,10 +641,31 @@ void AgGorevi(void *argument)
 	  {
 	      osDelay(10);
 	  }
+	  mqttIstemci = mqtt_client_new();
+	  uint32_t sonGonderim = 0, sonDeneme = 0;
+	  char mesaj[64];
 
+	  for(;;)
+	  {
 	      MX_LWIP_Process();
-	      osDelay(1);
+	      uint32_t simdi = HAL_GetTick();
 
+	      if (!mqtt_client_is_connected(mqttIstemci))
+	      {
+	          if (simdi - sonDeneme >= 2000)      // 2 sn'de bir yeniden dene
+	          {
+	              sonDeneme = simdi;
+	              mqttBaglan();
+	          }
+	      }
+	      else if (simdi - sonGonderim >= 100)    // saniyede 10 mesaj
+	      {
+	          sonGonderim = simdi;
+	          int uzunluk = snprintf(mesaj, sizeof(mesaj), "{\"roll\":%.1f,\"pitch\":%.1f}", roll, pitch);
+	          mqtt_publish(mqttIstemci, "sensor/egim", mesaj, uzunluk, 0, 0, NULL, NULL);
+	      }
+	      osDelay(1);
+	  }
 
   }
   /* USER CODE END AgGorevi */
