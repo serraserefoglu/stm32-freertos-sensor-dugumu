@@ -18,8 +18,8 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "string.h"
 #include "cmsis_os.h"
+#include "lwip.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -28,6 +28,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include <math.h>
+#include "lwip/netif.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -57,26 +58,6 @@ typedef struct {
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-#if defined ( __ICCARM__ ) /*!< IAR Compiler */
-#pragma location=0x2007c000
-ETH_DMADescTypeDef  DMARxDscrTab[ETH_RX_DESC_CNT]; /* Ethernet Rx DMA Descriptors */
-#pragma location=0x2007c0a0
-ETH_DMADescTypeDef  DMATxDscrTab[ETH_TX_DESC_CNT]; /* Ethernet Tx DMA Descriptors */
-
-#elif defined ( __CC_ARM )  /* MDK ARM Compiler */
-
-__attribute__((at(0x2007c000))) ETH_DMADescTypeDef  DMARxDscrTab[ETH_RX_DESC_CNT]; /* Ethernet Rx DMA Descriptors */
-__attribute__((at(0x2007c0a0))) ETH_DMADescTypeDef  DMATxDscrTab[ETH_TX_DESC_CNT]; /* Ethernet Tx DMA Descriptors */
-
-#elif defined ( __GNUC__ ) /* GNU Compiler */
-
-ETH_DMADescTypeDef DMARxDscrTab[ETH_RX_DESC_CNT] __attribute__((section(".RxDecripSection"))); /* Ethernet Rx DMA Descriptors */
-ETH_DMADescTypeDef DMATxDscrTab[ETH_TX_DESC_CNT] __attribute__((section(".TxDecripSection")));   /* Ethernet Tx DMA Descriptors */
-#endif
-
-ETH_TxPacketConfig TxConfig;
-
-ETH_HandleTypeDef heth;
 
 I2C_HandleTypeDef hi2c1;
 
@@ -112,6 +93,13 @@ const osThreadAttr_t islemeGorevi_attributes = {
   .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
+/* Definitions for agGorevi */
+osThreadId_t agGoreviHandle;
+const osThreadAttr_t agGorevi_attributes = {
+  .name = "agGorevi",
+  .stack_size = 1024 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
 /* USER CODE BEGIN PV */
 
 __attribute__((section(".uygulama_bilgi"), used))
@@ -119,14 +107,14 @@ const uygulama_bilgi_t uygulama_bilgi = { UYGULAMA_SIHIRLI, 0, 0, UYGULAMA_SURUM
 osMessageQueueId_t ornekKuyrugu;
 volatile uint32_t kacanOrnek = 0;
 volatile float roll = 0, pitch = 0;
-
+extern struct netif gnetif;
+volatile uint8_t lwipHazir = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MPU_Config(void);
 static void MX_GPIO_Init(void);
-static void MX_ETH_Init(void);
 static void MX_USART3_UART_Init(void);
 static void MX_USB_OTG_FS_PCD_Init(void);
 static void MX_I2C1_Init(void);
@@ -134,6 +122,7 @@ void LedGorevi(void *argument);
 void UartGorevi(void *argument);
 void OrnekGorevi(void *argument);
 void IslemeGorevi(void *argument);
+void AgGorevi(void *argument);
 
 /* USER CODE BEGIN PFP */
 
@@ -179,7 +168,6 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_ETH_Init();
   MX_USART3_UART_Init();
   MX_USB_OTG_FS_PCD_Init();
   MX_I2C1_Init();
@@ -228,6 +216,9 @@ int main(void)
 
   /* creation of islemeGorevi */
   islemeGoreviHandle = osThreadNew(IslemeGorevi, NULL, &islemeGorevi_attributes);
+
+  /* creation of agGorevi */
+  agGoreviHandle = osThreadNew(AgGorevi, NULL, &agGorevi_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -309,55 +300,6 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-}
-
-/**
-  * @brief ETH Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_ETH_Init(void)
-{
-
-  /* USER CODE BEGIN ETH_Init 0 */
-
-  /* USER CODE END ETH_Init 0 */
-
-   static uint8_t MACAddr[6];
-
-  /* USER CODE BEGIN ETH_Init 1 */
-
-  /* USER CODE END ETH_Init 1 */
-  heth.Instance = ETH;
-  MACAddr[0] = 0x00;
-  MACAddr[1] = 0x80;
-  MACAddr[2] = 0xE1;
-  MACAddr[3] = 0x00;
-  MACAddr[4] = 0x00;
-  MACAddr[5] = 0x00;
-  heth.Init.MACAddr = &MACAddr[0];
-  heth.Init.MediaInterface = HAL_ETH_RMII_MODE;
-  heth.Init.TxDesc = DMATxDscrTab;
-  heth.Init.RxDesc = DMARxDscrTab;
-  heth.Init.RxBuffLen = 1524;
-
-  /* USER CODE BEGIN MACADDRESS */
-
-  /* USER CODE END MACADDRESS */
-
-  if (HAL_ETH_Init(&heth) != HAL_OK)
-  {
-    Error_Handler();
-  }
-
-  memset(&TxConfig, 0 , sizeof(ETH_TxPacketConfig));
-  TxConfig.Attributes = ETH_TX_PACKETS_FEATURES_CSUM | ETH_TX_PACKETS_FEATURES_CRCPAD;
-  TxConfig.ChecksumCtrl = ETH_CHECKSUM_IPHDR_PAYLOAD_INSERT_PHDR_CALC;
-  TxConfig.CRCPadCtrl = ETH_CRC_PAD_INSERT;
-  /* USER CODE BEGIN ETH_Init 2 */
-
-  /* USER CODE END ETH_Init 2 */
-
 }
 
 /**
@@ -559,7 +501,10 @@ static void MX_GPIO_Init(void)
 /* USER CODE END Header_LedGorevi */
 void LedGorevi(void *argument)
 {
+  /* init code for LWIP */
+  MX_LWIP_Init();
   /* USER CODE BEGIN 5 */
+  lwipHazir = 1;
   /* Infinite loop */
   for(;;)
   {
@@ -585,7 +530,7 @@ void UartGorevi(void *argument)
 
   for(;;)
   {
-	  printf("uartGorevi: %lu, kacan ornek: %lu, roll: %.1f, pitch: %.1f\r\n", sayac, kacanOrnek, roll, pitch);
+	  printf("link: %d, heap: %u\r\n", netif_is_link_up(&gnetif), (unsigned)xPortGetFreeHeapSize());
 	  sayac++;
 	  osDelay(1000);
   }
@@ -657,6 +602,32 @@ void IslemeGorevi(void *argument)
 	  pitch = 0.98f * (pitch + (olcum.gy / 131.0f) * 0.001f) + 0.02f * pitchIvme;
   }
   /* USER CODE END IslemeGorevi */
+}
+
+/* USER CODE BEGIN Header_AgGorevi */
+/**
+* @brief Function implementing the agGorevi thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_AgGorevi */
+void AgGorevi(void *argument)
+{
+  /* USER CODE BEGIN AgGorevi */
+  /* Infinite loop */
+  for(;;)
+  {
+	  while (!lwipHazir)
+	  {
+	      osDelay(10);
+	  }
+
+	      MX_LWIP_Process();
+	      osDelay(1);
+
+
+  }
+  /* USER CODE END AgGorevi */
 }
 
  /* MPU Configuration */
