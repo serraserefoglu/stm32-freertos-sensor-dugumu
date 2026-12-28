@@ -1,0 +1,17 @@
+# Derleme ciktilari
+firmware/**/Debug/
+firmware/**/Release/
+firmware/**/YUVA_A/
+firmware/**/YUVA_B/
+
+# Kisisel IDE ayarlari
+.settings/
+*.launch
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Imza anahtari (ASLA commit edilmez)
+anahtarlar/
