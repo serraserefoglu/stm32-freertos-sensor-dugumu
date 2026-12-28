@@ -29,7 +29,7 @@
 #include "task.h"
 #include <math.h>
 #include "lwip/netif.h"
-#include <string.h>
+
 #include "lwip/apps/mqtt.h"
 /* USER CODE END Includes */
 
@@ -47,11 +47,17 @@ typedef struct {
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+
 #define UYGULAMA_SURUM 4
 #define MPU_ADRES      (0x68 << 1)
 #define MPU_WHO_AM_I   0x75
 #define MPU_PWR_MGMT_1 0x6B
 #define MPU_ACCEL_XOUT_H 0x3B
+#define BIT_ORNEK   (1U << 0)
+#define BIT_ISLEME  (1U << 1)
+#define BIT_AG      (1U << 2)
+#define BIT_UART    (1U << 3)
+#define TUM_GOREVLER (BIT_ORNEK | BIT_ISLEME | BIT_AG | BIT_UART)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -109,9 +115,10 @@ const uygulama_bilgi_t uygulama_bilgi = { UYGULAMA_SIHIRLI, 0, 0, UYGULAMA_SURUM
 osMessageQueueId_t ornekKuyrugu;
 volatile uint32_t kacanOrnek = 0;
 volatile float roll = 0, pitch = 0;
-extern struct netif gnetif;
+
 volatile uint8_t lwipHazir = 0;
 mqtt_client_t *mqttIstemci;
+osEventFlagsId_t hayatBayraklari;
 
 /* USER CODE END PV */
 
@@ -130,6 +137,8 @@ void AgGorevi(void *argument);
 
 /* USER CODE BEGIN PFP */
 
+void DenetleyiciGorevi(void *argument);
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -137,6 +146,29 @@ void AgGorevi(void *argument);
 int __io_putchar(int ch){
     HAL_UART_Transmit(&huart3, (uint8_t*) &ch, 1, 100);
     return ch;
+}
+static void i2cHatKurtar(void)
+{
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    GPIO_InitTypeDef g = {0};
+    g.Pin = GPIO_PIN_8;                 // SCL: açık-drain çıkış
+    g.Mode = GPIO_MODE_OUTPUT_OD;
+    g.Pull = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &g);
+    g.Pin = GPIO_PIN_9;                 // SDA: giriş, sadece okuyoruz
+    g.Mode = GPIO_MODE_INPUT;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    // SDA 0'da kaldıkça en fazla 9 saat darbesi ver
+    for (int i = 0; i < 9 && HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9) == GPIO_PIN_RESET; i++)
+    {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET);
+        HAL_Delay(1);
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
+        HAL_Delay(1);
+    }
+    HAL_GPIO_DeInit(GPIOB, GPIO_PIN_8 | GPIO_PIN_9);   // pinleri I2C'ye geri bırak
 }
 
 static void mqttBaglantiSonucu(mqtt_client_t *client, void *arg, mqtt_connection_status_t durum)
@@ -183,7 +215,7 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
+  i2cHatKurtar();
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -221,6 +253,7 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_QUEUES */
   ornekKuyrugu = osMessageQueueNew(16, sizeof(olcum_t), NULL);
+  hayatBayraklari = osEventFlagsNew(NULL);
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
 
@@ -242,6 +275,12 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
+  const osThreadAttr_t denetleyici_ozellik = {
+      .name = "denetleyici",
+      .stack_size = 512 * 4,
+      .priority = osPriorityHigh,
+  };
+  osThreadNew(DenetleyiciGorevi, NULL, &denetleyici_ozellik);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -509,7 +548,22 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+void DenetleyiciGorevi(void *argument)
+{
+    for(;;)
+    {
+        // Tüm bitler 2 sn içinde gelirse besle; bitler okununca otomatik temizlenir
+        uint32_t sonuc = osEventFlagsWait(hayatBayraklari, TUM_GOREVLER, osFlagsWaitAll, 2000);
+        if ((sonuc & osFlagsError) == 0)
+        {
+            IWDG->KR = 0xAAAA;
+        }
+        else
+        {
+            printf("Denetleyici: eksik gorev! gelenler=0x%lX\r\n", osEventFlagsGet(hayatBayraklari));
+        }
+    }
+}
 /* USER CODE END 4 */
 
 /* USER CODE BEGIN Header_LedGorevi */
@@ -530,7 +584,7 @@ void LedGorevi(void *argument)
   {
 	HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
     osDelay(500);
-    IWDG->KR = 0xAAAA;
+
   }
   /* USER CODE END 5 */
 }
@@ -550,7 +604,9 @@ void UartGorevi(void *argument)
 
   for(;;)
   {
-	  printf("link: %d, heap: %u\r\n", netif_is_link_up(&gnetif), (unsigned)xPortGetFreeHeapSize());
+	  printf("t=%lu s | roll: %.1f pitch: %.1f | kacan: %lu | mqtt: %d\r\n",
+	           sayac, roll, pitch, kacanOrnek, (mqttIstemci != NULL) && mqtt_client_is_connected(mqttIstemci));
+	  osEventFlagsSet(hayatBayraklari, BIT_UART);
 	  sayac++;
 	  osDelay(1000);
   }
@@ -582,7 +638,11 @@ void OrnekGorevi(void *argument)
   {
 	vTaskDelayUntil(&sonUyanma, pdMS_TO_TICKS(1));
 	HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_SET);
-	HAL_I2C_Mem_Read(&hi2c1, MPU_ADRES, MPU_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, ham, 14, 2);
+
+	if (HAL_I2C_Mem_Read(&hi2c1, MPU_ADRES, MPU_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, ham, 14, 2) == HAL_OK)
+	{
+	    osEventFlagsSet(hayatBayraklari, BIT_ORNEK);
+	}
 	olcum_t olcum;
 	olcum.ax = (int16_t)((ham[0] << 8) | ham[1]);
 	olcum.ay = (int16_t)((ham[2] << 8) | ham[3]);
@@ -592,8 +652,10 @@ void OrnekGorevi(void *argument)
 	olcum.gz = (int16_t)((ham[12] << 8) | ham[13]);
 	if (osMessageQueuePut(ornekKuyrugu, &olcum, 0, 0) != osOK)
 	{
+
 	    kacanOrnek++;
 	}
+
 	HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_RESET);
   }
 
@@ -618,6 +680,14 @@ void IslemeGorevi(void *argument)
 	  float rollIvme  = atan2f(olcum.ay, olcum.az) * 57.2958f;
 	  float pitchIvme = atan2f(-olcum.ax, sqrtf(olcum.ay*olcum.ay + olcum.az*olcum.az)) * 57.2958f;
 
+	  osEventFlagsSet(hayatBayraklari, BIT_ISLEME);
+
+	  if (HAL_GPIO_ReadPin(USER_Btn_GPIO_Port, USER_Btn_Pin) == GPIO_PIN_SET)
+	  {
+	      printf("TEST: islemeGorevi kilitleniyor\r\n");
+	      for(;;) { osDelay(1000); }    // görev takılı kalıyor, diğerleri çalışmaya devam ediyor
+	  }
+
 	  roll  = 0.98f * (roll  + (olcum.gx / 131.0f) * 0.001f) + 0.02f * rollIvme;
 	  pitch = 0.98f * (pitch + (olcum.gy / 131.0f) * 0.001f) + 0.02f * pitchIvme;
   }
@@ -635,8 +705,7 @@ void AgGorevi(void *argument)
 {
   /* USER CODE BEGIN AgGorevi */
   /* Infinite loop */
-  for(;;)
-  {
+
 	  while (!lwipHazir)
 	  {
 	      osDelay(10);
@@ -648,6 +717,7 @@ void AgGorevi(void *argument)
 	  for(;;)
 	  {
 	      MX_LWIP_Process();
+	      osEventFlagsSet(hayatBayraklari, BIT_AG);
 	      uint32_t simdi = HAL_GetTick();
 
 	      if (!mqtt_client_is_connected(mqttIstemci))
@@ -667,7 +737,7 @@ void AgGorevi(void *argument)
 	      osDelay(1);
 	  }
 
-  }
+
   /* USER CODE END AgGorevi */
 }
 
