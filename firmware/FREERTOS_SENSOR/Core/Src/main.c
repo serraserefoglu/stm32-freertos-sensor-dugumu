@@ -27,11 +27,19 @@
 #include "uygulama_bilgi.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include <math.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+typedef struct {
+	int16_t ax;
+	int16_t ay;
+	int16_t az;
+	int16_t gx;
+	int16_t gy;
+	int16_t gz;
+} olcum_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -97,9 +105,20 @@ const osThreadAttr_t ornekGorevi_attributes = {
   .stack_size = 256 * 4,
   .priority = (osPriority_t) osPriorityRealtime,
 };
+/* Definitions for islemeGorevi */
+osThreadId_t islemeGoreviHandle;
+const osThreadAttr_t islemeGorevi_attributes = {
+  .name = "islemeGorevi",
+  .stack_size = 512 * 4,
+  .priority = (osPriority_t) osPriorityAboveNormal,
+};
 /* USER CODE BEGIN PV */
+
 __attribute__((section(".uygulama_bilgi"), used))
 const uygulama_bilgi_t uygulama_bilgi = { UYGULAMA_SIHIRLI, 0, 0, UYGULAMA_SURUM};
+osMessageQueueId_t ornekKuyrugu;
+volatile uint32_t kacanOrnek = 0;
+volatile float roll = 0, pitch = 0;
 
 /* USER CODE END PV */
 
@@ -114,6 +133,7 @@ static void MX_I2C1_Init(void);
 void LedGorevi(void *argument);
 void UartGorevi(void *argument);
 void OrnekGorevi(void *argument);
+void IslemeGorevi(void *argument);
 
 /* USER CODE BEGIN PFP */
 
@@ -192,6 +212,7 @@ int main(void)
   /* USER CODE END RTOS_TIMERS */
 
   /* USER CODE BEGIN RTOS_QUEUES */
+  ornekKuyrugu = osMessageQueueNew(16, sizeof(olcum_t), NULL);
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
 
@@ -204,6 +225,9 @@ int main(void)
 
   /* creation of ornekGorevi */
   ornekGoreviHandle = osThreadNew(OrnekGorevi, NULL, &ornekGorevi_attributes);
+
+  /* creation of islemeGorevi */
+  islemeGoreviHandle = osThreadNew(IslemeGorevi, NULL, &islemeGorevi_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -561,9 +585,9 @@ void UartGorevi(void *argument)
 
   for(;;)
   {
-	printf("uartGorevi: %lu\r\n", sayac);
-	sayac++;
-    osDelay(1000);
+	  printf("uartGorevi: %lu, kacan ornek: %lu, roll: %.1f, pitch: %.1f\r\n", sayac, kacanOrnek, roll, pitch);
+	  sayac++;
+	  osDelay(1000);
   }
   /* USER CODE END UartGorevi */
 }
@@ -594,9 +618,45 @@ void OrnekGorevi(void *argument)
 	vTaskDelayUntil(&sonUyanma, pdMS_TO_TICKS(1));
 	HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_SET);
 	HAL_I2C_Mem_Read(&hi2c1, MPU_ADRES, MPU_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, ham, 14, 2);
+	olcum_t olcum;
+	olcum.ax = (int16_t)((ham[0] << 8) | ham[1]);
+	olcum.ay = (int16_t)((ham[2] << 8) | ham[3]);
+	olcum.az = (int16_t)((ham[4] << 8) | ham[5]);
+	olcum.gx = (int16_t)((ham[8] << 8) | ham[9]);
+	olcum.gy = (int16_t)((ham[10] << 8) | ham[11]);
+	olcum.gz = (int16_t)((ham[12] << 8) | ham[13]);
+	if (osMessageQueuePut(ornekKuyrugu, &olcum, 0, 0) != osOK)
+	{
+	    kacanOrnek++;
+	}
 	HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_RESET);
   }
+
   /* USER CODE END OrnekGorevi */
+}
+
+/* USER CODE BEGIN Header_IslemeGorevi */
+/**
+* @brief Function implementing the islemeGorevi thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_IslemeGorevi */
+void IslemeGorevi(void *argument)
+{
+  /* USER CODE BEGIN IslemeGorevi */
+  /* Infinite loop */
+	olcum_t olcum;
+  for(;;)
+  {
+	  osMessageQueueGet(ornekKuyrugu, &olcum, NULL, osWaitForever);
+	  float rollIvme  = atan2f(olcum.ay, olcum.az) * 57.2958f;
+	  float pitchIvme = atan2f(-olcum.ax, sqrtf(olcum.ay*olcum.ay + olcum.az*olcum.az)) * 57.2958f;
+
+	  roll  = 0.98f * (roll  + (olcum.gx / 131.0f) * 0.001f) + 0.02f * rollIvme;
+	  pitch = 0.98f * (pitch + (olcum.gy / 131.0f) * 0.001f) + 0.02f * pitchIvme;
+  }
+  /* USER CODE END IslemeGorevi */
 }
 
  /* MPU Configuration */
