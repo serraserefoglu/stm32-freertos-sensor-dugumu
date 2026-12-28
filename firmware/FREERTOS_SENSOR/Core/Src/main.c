@@ -25,6 +25,8 @@
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include "uygulama_bilgi.h"
+#include "FreeRTOS.h"
+#include "task.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -35,6 +37,10 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define UYGULAMA_SURUM 4
+#define MPU_ADRES      (0x68 << 1)
+#define MPU_WHO_AM_I   0x75
+#define MPU_PWR_MGMT_1 0x6B
+#define MPU_ACCEL_XOUT_H 0x3B
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -64,6 +70,8 @@ ETH_TxPacketConfig TxConfig;
 
 ETH_HandleTypeDef heth;
 
+I2C_HandleTypeDef hi2c1;
+
 UART_HandleTypeDef huart3;
 
 PCD_HandleTypeDef hpcd_USB_OTG_FS;
@@ -82,6 +90,13 @@ const osThreadAttr_t uartGorevi_attributes = {
   .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
+/* Definitions for ornekGorevi */
+osThreadId_t ornekGoreviHandle;
+const osThreadAttr_t ornekGorevi_attributes = {
+  .name = "ornekGorevi",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityRealtime,
+};
 /* USER CODE BEGIN PV */
 __attribute__((section(".uygulama_bilgi"), used))
 const uygulama_bilgi_t uygulama_bilgi = { UYGULAMA_SIHIRLI, 0, 0, UYGULAMA_SURUM};
@@ -95,8 +110,10 @@ static void MX_GPIO_Init(void);
 static void MX_ETH_Init(void);
 static void MX_USART3_UART_Init(void);
 static void MX_USB_OTG_FS_PCD_Init(void);
+static void MX_I2C1_Init(void);
 void LedGorevi(void *argument);
 void UartGorevi(void *argument);
+void OrnekGorevi(void *argument);
 
 /* USER CODE BEGIN PFP */
 
@@ -145,6 +162,7 @@ int main(void)
   MX_ETH_Init();
   MX_USART3_UART_Init();
   MX_USB_OTG_FS_PCD_Init();
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
   char yuva = ((uint32_t)&uygulama_bilgi >= 0x08080000) ? 'B' : 'A';
   printf("Uygulama v%lu basladi, yuva %c\r\n", uygulama_bilgi.surum, yuva);
@@ -183,6 +201,9 @@ int main(void)
 
   /* creation of uartGorevi */
   uartGoreviHandle = osThreadNew(UartGorevi, NULL, &uartGorevi_attributes);
+
+  /* creation of ornekGorevi */
+  ornekGoreviHandle = osThreadNew(OrnekGorevi, NULL, &ornekGorevi_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -316,6 +337,54 @@ static void MX_ETH_Init(void)
 }
 
 /**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.Timing = 0x2010091A;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Analogue filter
+  */
+  if (HAL_I2CEx_ConfigAnalogFilter(&hi2c1, I2C_ANALOGFILTER_ENABLE) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Digital filter
+  */
+  if (HAL_I2CEx_ConfigDigitalFilter(&hi2c1, 0) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
+
+}
+
+/**
   * @brief USART3 Initialization Function
   * @param None
   * @retval None
@@ -402,11 +471,15 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOH_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOF_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOG_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, LD1_Pin|LD3_Pin|LD2_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(USB_PowerSwitchOn_GPIO_Port, USB_PowerSwitchOn_Pin, GPIO_PIN_RESET);
@@ -423,6 +496,13 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : OLCUM_PIN_Pin */
+  GPIO_InitStruct.Pin = OLCUM_PIN_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(OLCUM_PIN_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : USB_PowerSwitchOn_Pin */
   GPIO_InitStruct.Pin = USB_PowerSwitchOn_Pin;
@@ -486,6 +566,37 @@ void UartGorevi(void *argument)
     osDelay(1000);
   }
   /* USER CODE END UartGorevi */
+}
+
+/* USER CODE BEGIN Header_OrnekGorevi */
+/**
+* @brief Function implementing the ornekGorevi thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_OrnekGorevi */
+void OrnekGorevi(void *argument)
+{
+  /* USER CODE BEGIN OrnekGorevi */
+  /* Infinite loop */
+	uint8_t veri = 0;
+	uint8_t ham[14];
+
+	HAL_I2C_Mem_Read(&hi2c1, MPU_ADRES, MPU_WHO_AM_I, I2C_MEMADD_SIZE_8BIT, &veri, 1, 100);
+	printf("MPU6050 WHO_AM_I: 0x%02X\r\n", veri);
+
+	veri = 0;
+	HAL_I2C_Mem_Write(&hi2c1, MPU_ADRES, MPU_PWR_MGMT_1, I2C_MEMADD_SIZE_8BIT, &veri, 1, 100);
+
+	TickType_t sonUyanma = xTaskGetTickCount();
+  for(;;)
+  {
+	vTaskDelayUntil(&sonUyanma, pdMS_TO_TICKS(1));
+	HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_SET);
+	HAL_I2C_Mem_Read(&hi2c1, MPU_ADRES, MPU_ACCEL_XOUT_H, I2C_MEMADD_SIZE_8BIT, ham, 14, 2);
+	HAL_GPIO_WritePin(OLCUM_PIN_GPIO_Port, OLCUM_PIN_Pin, GPIO_PIN_RESET);
+  }
+  /* USER CODE END OrnekGorevi */
 }
 
  /* MPU Configuration */
