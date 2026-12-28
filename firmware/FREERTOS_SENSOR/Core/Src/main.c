@@ -29,7 +29,7 @@
 #include "task.h"
 #include <math.h>
 #include "lwip/netif.h"
-
+#include <string.h>
 #include "lwip/apps/mqtt.h"
 /* USER CODE END Includes */
 
@@ -48,7 +48,7 @@ typedef struct {
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-#define UYGULAMA_SURUM 4
+#define UYGULAMA_SURUM 5
 #define MPU_ADRES      (0x68 << 1)
 #define MPU_WHO_AM_I   0x75
 #define MPU_PWR_MGMT_1 0x6B
@@ -58,6 +58,7 @@ typedef struct {
 #define BIT_AG      (1U << 2)
 #define BIT_UART    (1U << 3)
 #define TUM_GOREVLER (BIT_ORNEK | BIT_ISLEME | BIT_AG | BIT_UART)
+#define GUNCELLEME_ISTEGI 0x47554E43   // "GUNC"
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -119,6 +120,7 @@ volatile float roll = 0, pitch = 0;
 volatile uint8_t lwipHazir = 0;
 mqtt_client_t *mqttIstemci;
 osEventFlagsId_t hayatBayraklari;
+volatile uint8_t guncelleIstegi = 0;
 
 /* USER CODE END PV */
 
@@ -171,9 +173,27 @@ static void i2cHatKurtar(void)
     HAL_GPIO_DeInit(GPIOB, GPIO_PIN_8 | GPIO_PIN_9);   // pinleri I2C'ye geri bırak
 }
 
+static void mqttGelenKonu(void *arg, const char *konu, u32_t uzunluk)
+{
+    // tek konuya abone olduğumuz için konuyu ayırt etmemiz gerekmiyor
+}
+
+static void mqttGelenVeri(void *arg, const u8_t *veri, u16_t uzunluk, u8_t bayraklar)
+{
+    if (uzunluk == 8 && memcmp(veri, "guncelle", 8) == 0)
+    {
+        guncelleIstegi = 1;    // reseti burada değil, ağ görevinde yapacağız
+    }
+}
+
 static void mqttBaglantiSonucu(mqtt_client_t *client, void *arg, mqtt_connection_status_t durum)
 {
-    printf("MQTT baglanti durumu: %d\r\n", durum);   // 0 = kabul edildi
+	printf("MQTT baglanti durumu: %d\r\n", durum);
+	if (durum == MQTT_CONNECT_ACCEPTED)
+	{
+	    mqtt_set_inpub_callback(client, mqttGelenKonu, mqttGelenVeri, NULL);
+	    mqtt_subscribe(client, "sensor/komut", 0, NULL, NULL);
+	}
 }
 
 static void mqttBaglan(void)
@@ -232,8 +252,7 @@ int main(void)
   #endif
   __HAL_RCC_PWR_CLK_ENABLE();
   HAL_PWR_EnableBkUpAccess();
-  RTC->BKP1R = uygulama_bilgi.surum;
-  printf("Onay verildi: surum %lu\r\n", uygulama_bilgi.surum);
+
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -552,11 +571,15 @@ void DenetleyiciGorevi(void *argument)
 {
     for(;;)
     {
-        // Tüm bitler 2 sn içinde gelirse besle; bitler okununca otomatik temizlenir
         uint32_t sonuc = osEventFlagsWait(hayatBayraklari, TUM_GOREVLER, osFlagsWaitAll, 2000);
         if ((sonuc & osFlagsError) == 0)
         {
             IWDG->KR = 0xAAAA;
+            if (RTC->BKP1R != uygulama_bilgi.surum)
+            {
+                RTC->BKP1R = uygulama_bilgi.surum;
+                printf("Onay verildi: surum %lu (tum gorevler saglikli)\r\n", uygulama_bilgi.surum);
+            }
         }
         else
         {
@@ -733,6 +756,13 @@ void AgGorevi(void *argument)
 	          sonGonderim = simdi;
 	          int uzunluk = snprintf(mesaj, sizeof(mesaj), "{\"roll\":%.1f,\"pitch\":%.1f}", roll, pitch);
 	          mqtt_publish(mqttIstemci, "sensor/egim", mesaj, uzunluk, 0, 0, NULL, NULL);
+	      }
+	      if (guncelleIstegi)
+	      {
+	          printf("Guncelleme istegi alindi, bootloader'a geciliyor\r\n");
+	          RTC->BKP3R = GUNCELLEME_ISTEGI;
+	          osDelay(100);              // UART mesajı bitsin
+	          NVIC_SystemReset();
 	      }
 	      osDelay(1);
 	  }
